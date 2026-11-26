@@ -1,25 +1,19 @@
-
 {
-  "name": "exo-cyber-whatsapp-bot",
+  "name": "exo-cyber-bot",
   "version": "1.0.0",
-  "private": true,
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js",
-    "test": "node offline.test.js"
-  },
-  "engines": {
-    "node": ">=22.12"
-  },
+  "description": "EXO-CYBER - multi-session WhatsApp bot with a Telegram launcher and web dashboard",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=20" },
   "dependencies": {
-    "@whiskeysockets/baileys": "^7.0.0-rc.9",
+    "@whiskeysockets/baileys": "^6.7.9",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "ffmpeg-static": "^5.2.0",
-    "msedge-tts": "^2.0.0",
-    "pg": "^8.11.0",
-    "pino": "^9.0.0",
-    "sharp": "^0.33.0",
+    "google-tts-api": "^2.0.2",
+    "node-telegram-bot-api": "^0.66.0",
+    "pino": "^9.3.2",
+    "sharp": "^0.33.5",
     "wa-sticker-formatter": "^4.4.4"
   }
 }

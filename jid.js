@@ -1,3 +1,2 @@
-// "2348012345678:12@s.whatsapp.net" -> "2348012345678"
-const numberOf = (jid) => String(jid || '').split('@')[0].split(':')[0];
-module.exports = { numberOf };
+const { num, norm } = require('./utils');
+module.exports = { numberOf: num, normalize: norm, toJid: n => String(n).replace(/\D/g, '') + '@s.whatsapp.net' };

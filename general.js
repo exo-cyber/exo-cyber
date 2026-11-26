@@ -1,92 +1,26 @@
-const config = require('./config');
-const { buildMenu } = require('./menu');
-const fallback = require('./fallback');
-const settings = require('./settings');
-const memory = require('./memory');
-const { state } = require('./connection');
+const os = require('os');
+const config = require('../config');
+const { fmtDur } = require('../lib/utils');
+const ORDER = [['GENERAL','🛠'],['AI SYSTEM','🧠'],['STICKER TOOLS','🎭'],['MEDIA','🎧'],['DOWNLOAD','📥'],['PROFILE','👤'],['GROUP TOOLS','👥'],['ADMIN','🛡'],['GAMES','🎮'],['ECONOMY','💰'],['INTERACTION','💞'],['FUN','🎉'],['TOOLS','🔧'],['UTILITY','🧰'],['PAIRING','🔗'],['OWNER','👑']];
 
-const fs = require('fs');
-const path = require('path');
-
-// Menu picture/video: drop assets/menu.jpg (or .png/.webp/.mp4/.gif) into the bot,
-// or set MENU_MEDIA to a direct image/video URL. Falls back to plain text.
-function findMenuMedia() {
-  const url = process.env.MENU_MEDIA;
-  if (url) return { src: url, video: /\.(mp4|gif|mov|webm)(\?|$)/i.test(url) };
-  for (const ext of ['mp4', 'gif', 'mov', 'webm', 'jpg', 'jpeg', 'png', 'webp']) {
-    const file = path.join(__dirname, 'assets', `menu.${ext}`);
-    if (fs.existsSync(file)) return { src: file, video: ['mp4', 'gif', 'mov', 'webm'].includes(ext) };
+function buildMenu(ctx) {
+  const p = ctx.prefix;
+  let out = `*${config.botName}* 🤍\n_Online · ${config.tagline}_\n`;
+  for (const [cat, icon] of ORDER) {
+    const names = [...new Set(ctx.commandList.filter(c => c.category === cat && c.menu).map(c => c.name))];
+    if (!names.length) continue;
+    out += `\n*${icon} ${cat}*\n`;
+    for (let i = 0; i < names.length; i += 4) out += names.slice(i, i + 4).map(n => p + n).join('  ') + '\n';
   }
-  return null;
+  return out + '\n_Choose a command. I suppose._';
 }
-
-async function sendMenu(ctx) {
-  const text = buildMenu(ctx.commandList);
-  const media = findMenuMedia();
-  if (!media) return ctx.reply(text);
-  try {
-    const content = media.src.startsWith('http') ? { url: media.src } : fs.readFileSync(media.src);
-    const msg = media.video ? { video: content, gifPlayback: true, caption: text } : { image: content, caption: text };
-    return await ctx.sock.sendMessage(ctx.jid, msg, { quoted: ctx.msg });
-  } catch (e) {
-    return ctx.reply(text);
-  }
-}
-
-function fmtUptime(sec) {
-  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
-  return `${d ? d + 'd ' : ''}${h}h ${m}m ${sec % 60}s`;
-}
-
 module.exports = [
-  { name: 'menu', category: 'GENERAL', menu: ['menu'], run: sendMenu },
-  { name: 'help', category: 'GENERAL', menu: ['help'], run: sendMenu },
-
-  {
-    name: 'ping', category: 'GENERAL', menu: ['ping'],
-    run: async (ctx) => {
-      // WhatsApp timestamps have 1-second precision, so treat this as approximate.
-      const sent = Number(ctx.msg.messageTimestamp) * 1000;
-      const ms = Math.max(0, Date.now() - sent);
-      await ctx.reply(`Online. ${ms} ms.`);
-    },
-  },
-
-  {
-    name: 'about', category: 'GENERAL', menu: ['about'],
-    run: (ctx) => ctx.reply(
-      `*Exo-Cyber* v${config.version}\n` +
-      `Calm, observant, a little sarcastic. Quietly looks out for ${config.owner.name}.\n\n` +
-      `Prefix: ${settings.prefix()}\n` +
-      `Memory: last ${config.memory.limit} messages per person\n` +
-      `AI: ${fallback.status().filter((p) => p.configured).map((p) => p.name).join(' > ') || 'none configured'}\n\n` +
-      `Type ${settings.prefix()}menu to see what I can do.`
-    ),
-  },
-
-  {
-    name: 'status', category: 'GENERAL', menu: ['status'],
-    run: (ctx) => {
-      const ai = fallback.status().map((p) =>
-        `  ${p.name}: ${!p.configured ? 'not configured' : p.cooling ? `cooling (${p.cooldownSec}s)` : 'ready'}`).join('\n');
-      return ctx.reply(
-        `*Status*\n` +
-        `Uptime: ${fmtUptime(Math.floor(process.uptime()))}\n` +
-        `WhatsApp: ${state.status}\n` +
-        `AI in this chat: ${settings.isAiOn(ctx.jid) ? 'on' : 'off'}\n` +
-        `Providers:\n${ai}\n` +
-        `MR NICK protection: ${settings.isProtectOn() && config.protectedContact.ids.length ? 'on' : 'off'}\n` +
-        `People remembered: ${memory.stats().users}`
-      );
-    },
-  },
-
-  {
-    name: 'owner', category: 'GENERAL', menu: ['owner'],
-    run: (ctx) => {
-      let t = `Owner: ${config.owner.name}`;
-      if (config.owner.showNumber && config.owner.ids[0]) t += `\nhttps://wa.me/${config.owner.ids[0]}`;
-      return ctx.reply(t);
-    },
-  },
+  { name: 'menu', aliases: ['help', 'commands'], category: 'GENERAL', run: ctx => ctx.reply(buildMenu(ctx)) },
+  { name: 'ping', category: 'GENERAL', run: async ctx => { const t = Date.now(); const s = await ctx.reply('pong'); ctx.sock.sendMessage(ctx.jid, { text: `pong · ${Date.now() - t}ms`, edit: s.key }).catch(() => {}); } },
+  { name: 'about', category: 'GENERAL', run: ctx => ctx.reply(`*${config.botName}*\n${config.tagline}\nPersonality: ${config.persona}\nBuilt on Baileys · Node ${process.version}\nCommands: ${new Set(ctx.commandList.map(c => c.name)).size}`) },
+  { name: 'status', category: 'GENERAL', run: ctx => ctx.reply(`*Status*\nUptime: ${fmtDur(process.uptime())}\nRAM: ${(process.memoryUsage().rss / 1048576).toFixed(0)} MB / ${(os.totalmem() / 1073741824).toFixed(1)} GB\nMode: ${ctx.db.data.mode}${ctx.db.data.asleep ? ' (asleep)' : ''}\nPrefix: ${ctx.prefix}\nSessions: ${ctx.manager ? ctx.manager.list().filter(s => s.state === 'open').length : 1}`) },
+  { name: 'owner', category: 'GENERAL', run: async ctx => {
+    const n = config.owners[0];
+    await ctx.send({ contacts: { displayName: 'Owner', contacts: [{ vcard: `BEGIN:VCARD\nVERSION:3.0\nFN:Owner\nTEL;type=CELL;waid=${n}:+${n}\nEND:VCARD` }] } });
+  } }
 ];

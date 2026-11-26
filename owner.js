@@ -1,169 +1,74 @@
-// Owner tools: claim, unclaim, setprefix, setprofilepic, mode, sudo
-const crypto = require('crypto');
-const config = require('./config');
-const settings = require('./settings');
-const { numberOf } = require('./jid');
-const { findMedia, download } = require('./helpers');
+const db = require('../lib/settings');
+const { num, tag, norm } = require('../lib/utils');
+const { toJid } = require('../lib/jid');
+const config = require('../config');
+const O = 'OWNER';
+const onOff = v => v === 'on' ? true : v === 'off' ? false : null;
+const target = ctx => { const t = ctx.getTarget(); return t ? num(t) : (ctx.args[0] || '').replace(/\D/g, ''); };
 
-const SLEEP_LINE = "Fine. I'm out. Wake me with 'exo wake up' when you need me.";
-
-const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const attempts = new Map(); // number -> { n, first }
-
-function tooManyAttempts(num) {
-  const now = Date.now();
-  const a = attempts.get(num);
-  if (!a || now - a.first > 60 * 60 * 1000) { attempts.set(num, { n: 0, first: now }); return false; }
-  return a.n >= 5;
-}
-
-// Every id WhatsApp gives us for this sender (phone number and/or hidden LID).
-function senderIds(msg) {
-  const k = msg.key;
-  return [k.participant, k.participantAlt, k.participantPn, k.remoteJidAlt, k.remoteJid]
-    .filter((j) => j && (j.endsWith('@s.whatsapp.net') || j.endsWith('@lid')))
-    .map(numberOf);
-}
-
-// Who does this command point at? @mentions, else the replied-to person, plus any typed numbers.
-function targetNumbers(ctx) {
-  const out = new Set(ctx.mentioned.map(numberOf));
-  const typed = ctx.args.map((a) => a.replace(/\D/g, '')).filter((x) => x.length >= 7 && x.length <= 15);
-  typed.forEach((x) => out.add(x));
-  if (!out.size && ctx.ctxInfo && ctx.ctxInfo.participant) out.add(numberOf(ctx.ctxInfo.participant));
-  return [...out].filter(Boolean);
-}
-
-// "5s", "2m", "1h" (or just "5" = seconds). Between 1 second and 6 hours.
-function parseDuration(a) {
-  const m = /^(\d+)\s*(s|sec|m|min|h|hr)?$/i.exec(String(a || '').trim());
-  if (!m) return null;
-  const unit = (m[2] || 's').toLowerCase();
-  const ms = parseInt(m[1], 10) * (unit.startsWith('h') ? 3600000 : unit.startsWith('m') ? 60000 : 1000);
-  return ms >= 1000 && ms <= 6 * 3600000 ? ms : null;
-}
-
-// Shared by .addsubowner and .sudo
-function grantSudo(ctx) {
-  const t = targetNumbers(ctx);
-  if (!t.length) return ctx.reply(`Tag them, reply to their message, or type their number.\nExample: ${settings.prefix()}sudo @user`);
-  if (t.every((n) => settings.isMainOwner(n))) return ctx.reply("That one's already the owner.");
-  const added = settings.addSubOwners(t);
-  return ctx.reply(added ? "Done. They can use owner commands now. Don't make me regret it." : 'They already have that.');
-}
-
-function revokeSudo(ctx) {
-  const t = targetNumbers(ctx);
-  if (!t.length) return ctx.reply(`Tag them, reply to their message, or type their number.\nExample: ${settings.prefix()}delsudo @user`);
-  const removed = settings.removeSubOwners(t);
-  return ctx.reply(removed ? 'Removed. Back to normal person.' : "They weren't a sub-owner.");
+// Reveal view-once / any replied media. dm=true sends silently to the owner's DM.
+async function reveal(ctx, dm) {
+  const md = await ctx.getMedia().catch(() => null);
+  if (!md || !['imageMessage', 'videoMessage', 'audioMessage'].includes(md.type)) return ctx.reply('Reply to a view-once image, video or voice note.');
+  const to = dm ? toJid(ctx.senderNumber) : ctx.jid;
+  const cap = md.caption || undefined;
+  const content = md.type === 'imageMessage' ? { image: md.buffer, caption: cap }
+    : md.type === 'videoMessage' ? { video: md.buffer, caption: cap }
+    : { audio: md.buffer, mimetype: md.mime || 'audio/ogg; codecs=opus', ptt: true };
+  await ctx.sock.sendMessage(to, content, dm ? {} : { quoted: ctx.m });
 }
 
 module.exports = [
-  {
-    // .d 5s  (reply to a message): deletes that message after the time. Exo-Cyber's own messages always work;
-    // other people's only work in groups where Exo-Cyber is an admin. Timers are lost if Exo-Cyber restarts.
-    name: 'd', category: 'OWNER', menu: ['d <time>'], ownerOnly: true,
-    run: async (ctx) => {
-      const ms = parseDuration(ctx.args[0]);
-      const q = ctx.ctxInfo;
-      if (!ms || !q || !q.stanzaId) return ctx.reply(`Reply to a message and give a time.\nExample: ${settings.prefix()}d 5s  (1s to 6h)`);
-      const mine = ctx.isBotMessage(q.stanzaId, q.participant);
-      const key = { remoteJid: ctx.jid, id: q.stanzaId, fromMe: mine, ...(mine || !q.participant ? {} : { participant: q.participant }) };
-      await ctx.sock.sendMessage(ctx.jid, { react: { text: '⏱️', key: ctx.msg.key } }).catch(() => {});
-      const t = setTimeout(async () => {
-        await ctx.sock.sendMessage(ctx.jid, { delete: key }).catch(() => {});
-        await ctx.sock.sendMessage(ctx.jid, { delete: ctx.msg.key }).catch(() => {}); // the command itself (needs admin)
-      }, ms);
-      if (t.unref) t.unref();
-    },
-  },
-  {
-    // "exo sleep" / "sleep exo" work too (owner only)
-    name: 'sleep', category: 'OWNER', menu: ['sleep'], ownerOnly: true,
-    run: async (ctx) => { settings.setSleep(ctx.jid, true); await ctx.reply(SLEEP_LINE); },
-  },
-  {
-    name: 'wake', category: 'OWNER', menu: ['wake'], ownerOnly: true,
-    run: (ctx) => ctx.reply("I'm awake. Unfortunately."),
-  },
-  {
-    // Hidden from the menu on purpose. Usage: .claim <passphrase>   (private chat only)
-    name: 'claim', category: 'OWNER', hidden: true,
-    run: async (ctx) => {
-      if (!config.claimPassphrase) return ctx.reply('Claiming is switched off.');
-      if (ctx.isGroup) return ctx.reply("Not here. Message me privately. And change that passphrase now; everyone just saw it.");
-      if (tooManyAttempts(ctx.senderNum)) return ctx.reply('Too many tries. Come back later.');
-      const given = ctx.argText;
-      const ok = given && crypto.timingSafeEqual(sha(given), sha(config.claimPassphrase));
-      if (!ok) { attempts.get(ctx.senderNum).n += 1; return ctx.reply("No."); }
-      settings.addClaimed(senderIds(ctx.msg));
-      return ctx.reply(`Okay. You're ${config.owner.name}. I'll remember.`);
-    },
-  },
-  {
-    name: 'unclaim', category: 'OWNER', hidden: true, mainOwnerOnly: true,
-    run: (ctx) => { settings.clearClaimed(); return ctx.reply('Cleared every claimed owner. Only the ids in my settings remain.'); },
-  },
-  {
-    name: 'addsubowner', category: 'OWNER', menu: ['addsubowner @user'], mainOwnerOnly: true,
-    run: grantSudo,
-  },
-  {
-    name: 'delsubowner', category: 'OWNER', menu: ['delsubowner @user'], mainOwnerOnly: true,
-    run: revokeSudo,
-  },
-  {
-    // .sudo @user  -> same as .addsubowner
-    name: 'sudo', category: 'OWNER', menu: ['sudo @user'], mainOwnerOnly: true,
-    run: grantSudo,
-  },
-  {
-    name: 'delsudo', category: 'OWNER', menu: ['delsudo @user'], mainOwnerOnly: true,
-    run: revokeSudo,
-  },
-  {
-    name: 'listsudo', category: 'OWNER', menu: ['listsudo'], ownerOnly: true,
-    run: (ctx) => {
-      const list = settings.subOwners();
-      if (!list.length) return ctx.reply('No sudo users.');
-      return ctx.reply(`*Sudo users (${list.length})*\n` + list.map((n, i) => `${i + 1}. ${n}`).join('\n'));
-    },
-  },
-  {
-    // .mode public / .mode private  (private = owners and friends only)
-    name: 'mode', category: 'OWNER', menu: ['mode <public|private>'], ownerOnly: true,
-    run: (ctx) => {
-      const arg = (ctx.args[0] || '').toLowerCase();
-      if (!arg) return ctx.reply(`Current mode: ${settings.getMode()}\nUse: ${settings.prefix()}mode public or ${settings.prefix()}mode private`);
-      if (!settings.setMode(arg)) return ctx.reply(`Use ${settings.prefix()}mode public or ${settings.prefix()}mode private`);
-      return ctx.reply(arg === 'private'
-        ? 'Private mode on. Only owners and friends get me.'
-        : 'Public mode on. Everyone gets me. Brace yourself.');
-    },
-  },
-  {
-    name: 'setprefix', category: 'OWNER', menu: ['setprefix <symbol>'], ownerOnly: true,
-    run: (ctx) => {
-      const cur = settings.prefix();
-      const p = ctx.args[0];
-      if (!p) return ctx.reply(`Current prefix: ${cur}\nUse: ${cur}setprefix ! (or "reset")`);
-      if (p.toLowerCase() === 'reset') { settings.setPrefix(null); return ctx.reply(`Prefix reset to ${settings.prefix()}`); }
-      if (p.length > 2 || /[a-z0-9\s]/i.test(p)) return ctx.reply('Use 1 or 2 symbols, like ! # $ or .');
-      settings.setPrefix(p);
-      return ctx.reply(`Prefix is now ${p}\nExample: ${p}menu`);
-    },
-  },
-  {
-    name: 'setprofilepic', category: 'OWNER', menu: ['setprofilepic'], ownerOnly: true,
-    run: async (ctx) => {
-      const media = findMedia(ctx.msg, ['image']);
-      if (!media) return ctx.reply('Reply to an image with this command, or send an image with it as the caption.');
-      if (Number(media.node.fileLength) > 10 * 1024 * 1024) return ctx.reply('That image is too big (10 MB max).');
-      const { jidNormalizedUser } = require('@whiskeysockets/baileys');
-      const buf = await download(ctx.sock, media.source);
-      await ctx.sock.updateProfilePicture(jidNormalizedUser(ctx.sock.user.id), buf);
-      return ctx.reply('Done. New face.');
-    },
-  },
+  { name: 'vv', aliases: ['cute'], category: O, ownerOnly: true, run: ctx => reveal(ctx, false) },
+  { name: 'vv2', aliases: ['damn'], category: O, ownerOnly: true, run: async ctx => { await reveal(ctx, true); } },
+  { name: 'creategc', category: O, ownerOnly: true, run: async ctx => {
+    if (!ctx.q && !ctx.mentioned.length) return ctx.reply('Usage: creategc Group Name (tag people to add)');
+    const name = ctx.q.replace(/@\d+/g, '').trim() || 'New Group';
+    const g = await ctx.sock.groupCreate(name, ctx.mentioned.length ? ctx.mentioned : [norm(ctx.sender)]);
+    ctx.reply(`created *${name}*\nhttps://chat.whatsapp.com/${await ctx.sock.groupInviteCode(g.id)}`);
+  } },
+  { name: 'gclink', category: O, ownerOnly: true, run: async ctx => {
+    if (ctx.isGroup && !ctx.q) return ctx.reply('https://chat.whatsapp.com/' + await ctx.sock.groupInviteCode(ctx.jid));
+    const all = Object.values(await ctx.sock.groupFetchAllParticipating());
+    const g = all.find(x => x.subject.toLowerCase().includes(ctx.q.toLowerCase()));
+    if (!g) return ctx.reply('No group matching that name.');
+    ctx.reply(`${g.subject}\nhttps://chat.whatsapp.com/${await ctx.sock.groupInviteCode(g.id)}`);
+  } },
+  { name: 'd', category: O, ownerOnly: true, run: async ctx => {
+    if (!ctx.quoted) return ctx.reply('Reply to a message.');
+    await ctx.sock.sendMessage(ctx.jid, { delete: { remoteJid: ctx.jid, fromMe: ctx.botIds.includes(ctx.quoted.sender) || !ctx.isGroup && ctx.quoted.sender === '', id: ctx.quoted.id, participant: ctx.quoted.sender || undefined } });
+  } },
+  { name: 'sleep', category: O, ownerOnly: true, run: ctx => { db.data.asleep = true; db.save(); ctx.reply('sleeping. only you can wake me.'); } },
+  { name: 'wake', category: O, ownerOnly: true, run: ctx => { db.data.asleep = false; db.save(); ctx.reply('awake. unfortunately.'); } },
+  { name: 'addsubowner', aliases: ['sudo'], category: O, ownerOnly: true, run: ctx => { const n = target(ctx); if (!n) return ctx.reply('Tag, reply or give a number.'); if (!db.data.sudo.includes(n)) db.data.sudo.push(n); db.save(); ctx.reply(`${n} is a sub-owner now.`); } },
+  { name: 'delsubowner', aliases: ['delsudo', 'removesudo'], category: O, ownerOnly: true, run: ctx => { const n = target(ctx); db.data.sudo = db.data.sudo.filter(x => x !== n); db.save(); ctx.reply(`${n} removed.`); } },
+  { name: 'listsudo', category: O, menu: false, ownerOnly: true, run: ctx => ctx.reply('*Sub-owners*\n' + (db.data.sudo.join('\n') || 'none')) },
+  { name: 'setprefix', category: O, ownerOnly: true, run: ctx => {
+    if (!ctx.args[0]) return ctx.reply(`Current prefix: ${ctx.prefix}\nUsage: setprefix 🍆   (or . ! # /)`);
+    db.data.prefix = ctx.args[0]; db.save(); ctx.reply(`prefix is now *${ctx.args[0]}*`);
+  } },
+  { name: 'setprofilepic', category: O, ownerOnly: true, run: async ctx => {
+    const md = await ctx.getMedia(); if (!md || md.type !== 'imageMessage') return ctx.reply('Reply to an image.');
+    await ctx.sock.updateProfilePicture(ctx.sock.user.id, md.buffer); ctx.reply('profile picture updated.');
+  } },
+  { name: 'setbio', category: O, ownerOnly: true, run: async ctx => { await ctx.sock.updateProfileStatus(ctx.q); ctx.reply('bio updated.'); } },
+  { name: 'voicereply', category: O, ownerOnly: true, run: ctx => { const v = onOff(ctx.args[0]); if (v === null) return ctx.reply(`voice replies: ${db.data.voiceReply ? 'on' : 'off'}\nUsage: voicereply on|off`); db.data.voiceReply = v; db.save(); ctx.reply('voice replies: ' + (v ? 'on' : 'off')); } },
+  { name: 'setvoice', category: O, ownerOnly: true, run: ctx => { if (!ctx.args[0]) return ctx.reply(`Voice language: ${db.data.voice}\nUsage: setvoice en | en-GB | fr | es | pt | hi ...`); db.data.voice = ctx.args[0]; db.save(); ctx.reply('voice language: ' + ctx.args[0]); } },
+  { name: 'mode', category: O, menu: false, ownerOnly: true, run: ctx => { if (!['public', 'private'].includes(ctx.args[0])) return ctx.reply(`Mode: ${db.data.mode}\nUsage: mode public|private`); db.data.mode = ctx.args[0]; db.save(); ctx.reply('mode: ' + ctx.args[0]); } },
+  { name: 'ban', category: O, ownerOnly: true, run: ctx => { const n = target(ctx); if (!n || config.owners.includes(n)) return ctx.reply('Tag, reply or give a number.'); if (!db.data.banned.includes(n)) db.data.banned.push(n); db.save(); ctx.reply(`${n} is banned from using me.`); } },
+  { name: 'unban', category: O, ownerOnly: true, run: ctx => { const n = target(ctx); db.data.banned = db.data.banned.filter(x => x !== n); db.save(); ctx.reply(`${n} unbanned.`); } },
+  { name: 'broadcast', aliases: ['bc'], category: O, ownerOnly: true, run: async ctx => {
+    if (!ctx.q) return ctx.reply('Usage: broadcast message');
+    const gs = Object.keys(await ctx.sock.groupFetchAllParticipating()); let ok = 0;
+    for (const g of gs) { try { await ctx.sock.sendMessage(g, { text: `📢 *Broadcast*\n\n${ctx.q}` }); ok++; await new Promise(r => setTimeout(r, 1500)); } catch {} }
+    ctx.reply(`sent to ${ok}/${gs.length} groups.`);
+  } },
+  { name: 'block', category: O, menu: false, ownerOnly: true, run: async ctx => { const n = target(ctx); await ctx.sock.updateBlockStatus(toJid(n), 'block'); ctx.reply('blocked.'); } },
+  { name: 'unblock', category: O, menu: false, ownerOnly: true, run: async ctx => { const n = target(ctx); await ctx.sock.updateBlockStatus(toJid(n), 'unblock'); ctx.reply('unblocked.'); } },
+  ...['autoread', 'autotyping', 'autoreact'].map(k => ({ name: k, category: O, ownerOnly: true, run: ctx => {
+    const key = k.replace('auto', ''), v = onOff(ctx.args[0]);
+    if (v === null) return ctx.reply(`${k}: ${db.data.auto[key] ? 'on' : 'off'}\nUsage: ${k} on|off`);
+    db.data.auto[key] = v; db.save(); ctx.reply(`${k}: ${v ? 'on' : 'off'}`);
+  } })),
+  { name: 'autoclaim', category: O, ownerOnly: true, run: ctx => { const v = onOff(ctx.args[0]); if (v === null) return ctx.reply(`autoclaim: ${db.data.autoclaim ? 'on' : 'off'}\nUsage: autoclaim on|off`); db.data.autoclaim = v; db.save(); ctx.reply('autoclaim: ' + (v ? 'on' : 'off')); } }
 ];
