@@ -1,35 +1,54 @@
-const media = require('../lib/media');
-const db = require('../lib/settings');
+const { execFile } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { fetchBuf } = require('./utils');
+let FFMPEG = 'ffmpeg';
+try { FFMPEG = require('ffmpeg-static') || 'ffmpeg'; } catch {}
 
-module.exports = [
-  { name: 'play', category: 'MEDIA', run: async ctx => {
-    if (!ctx.q) return ctx.reply('Usage: play song name');
-    await ctx.react('🎧');
-    const { buffer, title } = await media.ytdlp('ytsearch1:' + ctx.q, 'audio');
-    await ctx.send({ audio: buffer, mimetype: 'audio/mpeg', fileName: title + '.mp3' });
-    await ctx.reply('🎵 ' + title);
-  } },
-  { name: 'tomp3', category: 'MEDIA', run: async ctx => {
-    const md = await ctx.getMedia();
-    if (!md || !['videoMessage', 'audioMessage'].includes(md.type)) return ctx.reply('Reply to a video or audio.');
-    await ctx.send({ audio: await media.toMp3(md.buffer), mimetype: 'audio/mpeg' });
-  } },
-  { name: 'voice', category: 'MEDIA', run: async ctx => {
-    const md = await ctx.getMedia().catch(() => null);
-    if (md && md.type === 'audioMessage') return ctx.send({ audio: await media.toOpus(md.buffer, '.ogg'), mimetype: 'audio/ogg; codecs=opus', ptt: true });
-    const t = ctx.q || ctx.quoted?.text;
-    if (!t) return ctx.reply('Usage: voice some text (or reply to an audio)');
-    await ctx.send({ audio: await media.tts(t, db.data.voice), mimetype: 'audio/ogg; codecs=opus', ptt: true });
-  } },
-  { name: 'dl', aliases: ['download'], category: 'DOWNLOAD', run: async ctx => {
-    if (!/^https?:\/\//.test(ctx.q)) return ctx.reply('Usage: dl <link> (tiktok, instagram, youtube, twitter, facebook...)');
-    await ctx.react('📥');
-    const { buffer, title } = await media.ytdlp(ctx.q, 'video');
-    await ctx.send({ video: buffer, caption: title });
-  } },
-  { name: 'getpp', category: 'PROFILE', run: async ctx => {
-    const t = ctx.getTarget() || ctx.rawSender;
-    try { const url = await ctx.sock.profilePictureUrl(t, 'image'); await ctx.send({ image: { url }, caption: '@' + t.split('@')[0], mentions: [t] }); }
-    catch { ctx.reply('No profile picture (or it\'s hidden).'); }
-  } }
-];
+const run = (cmd, args, opts = {}) => new Promise((res, rej) =>
+  execFile(cmd, args, { maxBuffer: 1024 * 1024 * 200, timeout: 180000, ...opts }, (e, so, se) => e ? rej(new Error((se || e.message).toString().slice(-300))) : res(so)));
+
+const tmp = ext => path.join(os.tmpdir(), `exo_${Date.now()}_${Math.random().toString(36).slice(2)}${ext}`);
+
+async function ffmpeg(buf, inExt, outExt, args) {
+  const i = tmp(inExt), o = tmp(outExt);
+  fs.writeFileSync(i, buf);
+  try { await run(FFMPEG, ['-y', '-i', i, ...args, o]); return fs.readFileSync(o); }
+  finally { fs.rmSync(i, { force: true }); fs.rmSync(o, { force: true }); }
+}
+const gifToMp4 = buf => ffmpeg(buf, '.gif', '.mp4', ['-movflags', 'faststart', '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2']);
+const toMp3 = (buf, ext = '.mp4') => ffmpeg(buf, ext, '.mp3', ['-vn', '-ar', '44100', '-ac', '2', '-b:a', '128k']);
+const toOpus = (buf, ext = '.mp3') => ffmpeg(buf, ext, '.ogg', ['-vn', '-c:a', 'libopus', '-b:a', '48k', '-ar', '48000', '-ac', '1']);
+
+// yt-dlp helper (installed in the Dockerfile). mode: 'audio' | 'video'
+async function ytdlp(target, mode = 'video') {
+  const base = tmp('');
+  const out = base + '.%(ext)s';
+  const args = ['--no-playlist', '--max-filesize', '60M', '-o', out, '--print', 'title'];
+  if (mode === 'audio') args.push('-x', '--audio-format', 'mp3');
+  else args.push('-f', 'best[ext=mp4][height<=720]/best[height<=720]/best', '--merge-output-format', 'mp4');
+  args.push(target);
+  const stdout = await run('yt-dlp', args);
+  const dir = path.dirname(base), prefix = path.basename(base);
+  const f = fs.readdirSync(dir).find(x => x.startsWith(prefix));
+  if (!f) throw new Error('download failed');
+  const buffer = fs.readFileSync(path.join(dir, f));
+  fs.rmSync(path.join(dir, f), { force: true });
+  return { buffer, title: stdout.trim().split('\n')[0] };
+}
+
+async function tts(text, lang = 'en') {
+  const g = require('google-tts-api');
+  const parts = await g.getAllAudioBase64(text.slice(0, 600), { lang, slow: false, timeout: 15000 });
+  return toOpus(Buffer.concat(parts.map(p => Buffer.from(p.base64, 'base64'))), '.mp3');
+}
+
+let heart;
+async function heartSticker() {
+  if (heart) return heart;
+  const sharp = require('sharp'); const { Sticker } = require('wa-sticker-formatter');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><path d="M256 450 C60 310 60 150 160 110 C215 90 245 120 256 150 C267 120 297 90 352 110 C452 150 452 310 256 450Z" fill="#ff4d79"/></svg>`;
+  const png = await sharp(Buffer.from(svg)).png().toBuffer();
+  heart = await new Sticker(png, { pack: 'EXO-CYBER', author: '♥', type: 'full', quality: 60 }).toBuffer();
+  return heart;
+}
+module.exports = { run, ffmpeg, gifToMp4, toMp3, toOpus, ytdlp, tts, heartSticker, fetchBuf };
