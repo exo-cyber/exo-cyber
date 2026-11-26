@@ -1,49 +1,34 @@
-// Central configuration. Everything comes from environment variables
-// (Replit Secrets). Nothing secret is ever hard-coded.
-try { require('dotenv').config(); } catch (_) { /* dotenv optional */ }
-
-const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
-const digits = (v) => String(v || '').replace(/\D/g, '');
-const ids = (v) => String(v || '').split(',').map(digits).filter(Boolean);
-const uniq = (a) => [...new Set(a)];
-const OWNER_NUMBER = '2347075369608'; // main owner (always an owner, even if the env var is empty)
-const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
-
+try { require('dotenv').config(); } catch {}
+// tolerant env lookup: ignores stray spaces/case in the variable NAME and quotes/spaces in the VALUE
+const env = (...names) => {
+  for (const [k, v] of Object.entries(process.env)) {
+    if (names.includes(k.trim().toUpperCase().replace(/[\s-]+/g, '_')) && String(v).trim()) return String(v).trim().replace(/^["']|["']$/g, '').trim();
+  }
+  return '';
+};
+const list = (v, d = '') => (v ?? d).split(',').map(s => s.trim()).filter(Boolean);
 module.exports = {
-  botName: 'Exo-Cyber',
-  version: '1.0.0',
+  botName: process.env.BOT_NAME || 'EXO-CYBER',
+  tagline: process.env.TAGLINE || 'Blunt & nonchalant.',
   prefix: process.env.PREFIX || '.',
-  port: num(process.env.PORT, 3000),
-  dataDir: process.env.DATA_DIR || 'data',
-  authDir: process.env.AUTH_DIR || 'auth',
-  claimPassphrase: process.env.CLAIM_PASSPHRASE || '',
-  personality: (process.env.PERSONALITY || 'maki').toLowerCase(),
-  databaseUrl: process.env.DATABASE_URL || '',
-  pairingNumber: digits(process.env.PAIRING_NUMBER),
-
-  owner: {
-    name: process.env.OWNER_NAME || 'MR NICK',
-    ids: uniq([OWNER_NUMBER, ...ids(process.env.OWNER_NUMBER)]),
-    showNumber: bool(process.env.OWNER_SHOW_NUMBER, false),
+  owners: list(process.env.OWNER_NUMBERS, '2347075369608,27601129500'),
+  telegramToken: env('TELEGRAM_BOT_TOKEN', 'TELEGRAM_TOKEN', 'BOT_TOKEN'),
+  telegramAdmins: list(env('TELEGRAM_ADMIN_IDS', 'TELEGRAM_ADMIN_ID')),
+  deepseekKey: process.env.DEEPSEEK_API_KEY || '',
+  groqKey: process.env.GROQ_API_KEY || '',
+  geminiKey: process.env.GEMINI_API_KEY || '',
+  anthropicKey: process.env.ANTHROPIC_API_KEY || '',
+  // order the AI providers are tried in; the next one is used if one fails
+  aiProviders: list(process.env.AI_PROVIDERS, 'deepseek,groq,gemini,anthropic'),
+  models: {
+    deepseek: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
+    groq: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+    gemini: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+    anthropic: process.env.AI_MODEL || 'claude-haiku-5-5'
   },
-
-  protectedContact: {
-    ids: uniq([OWNER_NUMBER, ...ids(process.env.PROTECTED_CONTACT_ID)]),
-    enabled: bool(process.env.PROTECTED_ENABLED, true),
-    cooldownMs: num(process.env.PROTECTED_COOLDOWN_MS, 5000),
-  },
-
-  ai: {
-    timeoutMs: num(process.env.AI_TIMEOUT_MS, 20000),
-    userCooldownMs: num(process.env.AI_USER_COOLDOWN_MS, 1500),
-    maxTokens: num(process.env.AI_MAX_TOKENS, 400),
-    // Order matters: first = primary, then fallbacks.
-    groq: { key: process.env.GROQ_API_KEY, model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile' },
-    deepseek: { key: process.env.DEEPSEEK_API_KEY, model: process.env.DEEPSEEK_MODEL || 'deepseek-chat' },
-    gemini: { key: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' },
-  },
-
-  memory: { limit: num(process.env.MEMORY_LIMIT, 20) },
-  sticker: { pack: process.env.STICKER_PACK || 'Exo-Cyber', author: process.env.STICKER_AUTHOR || 'Made by Exo-Cyber' },
-  music: { country: process.env.MUSIC_COUNTRY || 'US' },
+  port: Number(process.env.PORT) || 3000,
+  dashboardKey: process.env.DASHBOARD_KEY || '',
+  dataDir: process.env.DATA_DIR || './data',
+  maxSessions: Number(process.env.MAX_SESSIONS) || 5,
+  persona: 'nonchalant, nice, kind, and sometimes a little mean'
 };
