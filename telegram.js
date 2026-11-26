@@ -4,7 +4,12 @@ const config = require('./config');
 const manager = require('./lib/sessions');
 
 function start() {
-  if (!config.telegramToken) { console.log('[telegram] TELEGRAM_BOT_TOKEN not set, launcher disabled'); return; }
+  if (!config.telegramToken) {
+    console.log('[telegram] TELEGRAM_BOT_TOKEN not set, launcher disabled');
+    const seen = Object.keys(process.env).filter(k => /tele|token|bot|owner|data|groq|gemini|deepseek/i.test(k)).map(k => `${JSON.stringify(k)}(len ${String(process.env[k]).length})`);
+    console.log('[telegram] variables I can see:', seen.join(', ') || 'none');
+    return;
+  }
   const bot = new TelegramBot(config.telegramToken, { polling: true });
   const allowed = msg => !config.telegramAdmins.length || config.telegramAdmins.includes(String(msg.from.id));
   const guard = fn => async (msg, match) => {
