@@ -11,7 +11,7 @@ function start() {
     return;
   }
   const bot = new TelegramBot(config.telegramToken, { polling: true });
-  const allowed = msg => !config.telegramAdmins.length || config.telegramAdmins.includes(String(msg.from.id));
+  const allowed = msg => config.telegramOpen || !config.telegramAdmins.length || config.telegramAdmins.includes(String(msg.from.id));
   const guard = fn => async (msg, match) => {
     if (!allowed(msg)) return bot.sendMessage(msg.chat.id, 'Not allowed.');
     try { await fn(msg, match); } catch (e) { bot.sendMessage(msg.chat.id, '⚠️ ' + e.message); }
