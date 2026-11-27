@@ -37,7 +37,21 @@ async function chat(ctx) {
   await ctx.reply(reply);
 }
 
-const hooks = [async ctx => {
+const INSULT = /\b(stupid|idiot|dumb|fool|ugly|useless|trash|loser|shut\s*up|bastard|fuck\w*|mumu|olodo|ode|werey|mad\s*man|clown|nonsense|rubbish)\b/i;
+const DEFEND = ['easy. say that to me instead.', 'watch your mouth. they\'re protected.', 'nope. not them. try again and see.', 'i\'m watching you. be nice.', 'that\'s my person. last warning.'];
+const defendCool = new Map();
+
+const hooks = [async ctx => { // protective mode: defend owners + protected people from insults
+  if (ctx.fromMe || ctx.isOwner || !ctx.text || !INSULT.test(ctx.text)) return;
+  if (db.data.protected.includes(ctx.senderNumber)) return;
+  const targets = ctx.getTargets().filter(t => !ctx.botIds.includes(t));
+  const hit = targets.find(t => db.data.protected.includes(num(t)) || config.owners.includes(num(t)) || db.data.sudo.includes(num(t)));
+  if (!hit) return;
+  const k = ctx.jid + ctx.senderNumber;
+  if (Date.now() - (defendCool.get(k) || 0) < 20000) return;
+  defendCool.set(k, Date.now());
+  await ctx.reply(`${tag(ctx.rawSender)} ${pick(DEFEND)}`, { mentions: [ctx.rawSender] });
+}, async ctx => {
   if (ctx.fromMe || ctx.isCmd || !ctx.text) return;
   const addressed = !ctx.isGroup || ctx.mentioned.some(x => ctx.botIds.includes(x)) || (ctx.quoted && ctx.botIds.includes(ctx.quoted.sender)) || new RegExp('\\b' + config.botName + '\\b', 'i').test(ctx.text);
   if (!addressed) return;
@@ -55,7 +69,7 @@ const hooks = [async ctx => {
 }];
 
 const commands = [
-  { name: 'chatbot', category: C, run: ctx => {
+  { name: 'chatbot', category: C, menuAs: ['chatbot on', 'chatbot off'], run: ctx => {
     const v = ctx.args[0];
     if (!['on', 'off'].includes(v)) return ctx.reply(`chatbot here: ${ctx.db.data.chatbot[ctx.jid] ?? (ctx.isGroup ? false : true) ? 'on' : 'off'}\nUsage: chatbot on|off\n_in groups I only answer when tagged, replied to, or called by name_${require('../lib/ai').hasAI() ? '' : '\n⚠ no AI key set, I can only mumble'}`);
     if (ctx.isGroup && !ctx.isAdmin && !ctx.isOwner) return ctx.reply('Admins only.');
@@ -63,7 +77,7 @@ const commands = [
   } },
   { name: 'clear', category: C, run: ctx => { delete ctx.db.data.memory[ctx.jid]; db.save(); ctx.reply('memory of this chat wiped. who are you again?'); } },
   { name: 'protect', category: C, ownerOnly: true, run: ctx => {
-    const t = ctx.getTarget(); if (!t) return ctx.reply(`Protected: ${db.data.protected.join(', ') || 'nobody'}\nUsage: protect @user (toggle). Protected people can't be kicked, jailed or roasted by anyone.`);
+    const t = ctx.getTarget(); if (!t) return ctx.reply(`Protected: ${db.data.protected.join(', ') || 'nobody'}\nUsage: protect @user (toggle). I'll defend them if someone insults them, and they can't be kicked, jailed, roasted or robbed.`);
     const n = num(t), p = db.data.protected, i = p.indexOf(n);
     i >= 0 ? p.splice(i, 1) : p.push(n); db.save();
     ctx.reply(`${tag(t)} is ${i >= 0 ? 'no longer' : 'now'} protected.`, { mentions: [t] });
