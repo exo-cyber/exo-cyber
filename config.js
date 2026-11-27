@@ -6,6 +6,13 @@ const env = (...names) => {
   }
   return '';
 };
+const envLike = (re, test = () => true) => {
+  for (const [k, v] of Object.entries(process.env)) {
+    const val = String(v).trim().replace(/^["']|["']$/g, '').trim();
+    if (re.test(k.trim().toUpperCase()) && val && test(val)) return val;
+  }
+  return '';
+};
 const list = (v, d = '') => (v ?? d).split(',').map(s => s.trim()).filter(Boolean);
 module.exports = {
   botName: process.env.BOT_NAME || 'EXO-CYBER',
@@ -30,5 +37,8 @@ module.exports = {
   dashboardKey: process.env.DASHBOARD_KEY || '',
   dataDir: process.env.DATA_DIR || './data',
   maxSessions: Number(process.env.MAX_SESSIONS) || 5,
-  persona: 'nonchalant, nice, kind, and sometimes a little mean'
+  persona: envLike(/^PERSONA/) || 'nonchalant, nice, kind, and sometimes a little mean',
+  // menu picture/gif: first MENU_* variable whose value is a link
+  menuMedia: envLike(/^MENU_/, v => /^https?:\/\//i.test(v)),
+  telegramOpen: ['true', '1', 'yes'].includes(env('TELEGRAM_OPEN').toLowerCase())
 };
