@@ -18,8 +18,15 @@ function start() {
   };
   const mine = msg => manager.list().filter(s => config.telegramAdmins.includes(String(msg.from.id)) || s.owner === String(msg.chat.id));
 
+  // works for everyone (no guard): shows your Telegram ID so you can put it in TELEGRAM_ADMIN_IDS
+  bot.onText(/^\/(owner|id|me)\b/, msg => {
+    const u = msg.from, isAdmin = config.telegramAdmins.includes(String(u.id));
+    bot.sendMessage(msg.chat.id,
+      `<b>Your Telegram info</b>\nID: <code>${u.id}</code>\nName: ${[u.first_name, u.last_name].filter(Boolean).join(' ')}\nUsername: ${u.username ? '@' + u.username : 'none'}\nAdmin of this bot: ${isAdmin ? 'yes ✅' : 'no'}\n\nTo make yourself admin, put <code>${u.id}</code> in the TELEGRAM_ADMIN_IDS variable.`, { parse_mode: 'HTML' });
+  });
+
   bot.onText(/^\/(start|help)/, guard(msg => bot.sendMessage(msg.chat.id,
-    `<b>${config.botName} launcher</b>\n\n/pair <code>2347012345678</code> – link a WhatsApp number (get a pairing code)\n/sessions – list your sessions\n/restart <code>id</code> – restart a session\n/delete <code>id</code> – log out and delete a session\n/status – server status\n\nNumber format: digits only, with country code, no + or spaces.`, { parse_mode: 'HTML' })));
+    `<b>${config.botName} launcher</b>\n\n/pair <code>2347012345678</code> – link a WhatsApp number (get a pairing code)\n/sessions – list your sessions\n/restart <code>id</code> – restart a session\n/delete <code>id</code> – log out and delete a session\n/status – server status\n/owner – show your Telegram ID\n\nNumber format: digits only, with country code, no + or spaces.`, { parse_mode: 'HTML' })));
 
   bot.onText(/^\/pair(?:\s+(.+))?/, guard(async (msg, m) => {
     if (!m[1]) return bot.sendMessage(msg.chat.id, 'Usage: /pair 2347012345678');
